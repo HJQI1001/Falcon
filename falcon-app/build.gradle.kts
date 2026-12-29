@@ -14,6 +14,8 @@ android {
         applicationId = "dev.falcon.vm"
         minSdk = 34
         targetSdk = 34
+        versionCode = 1
+        versionName = "0.1.0"
         ndk { abiFilters += "arm64-v8a" }
         // 编译期注入 git 提交短哈希，供纯 GitHub Actions 符号化闭环定位符号包
         val gitSha = providers.gradleProperty("flc.gitSha")
