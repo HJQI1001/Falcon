@@ -368,7 +368,7 @@ static void handle_frame(bd_conn_t *c, flc_bw_hdr_t *h, int *fds, uint32_t nfds)
         reply_status(c->fd, h, bd_freeze(c->proc, &h->arg0, 12), FLC_BW_READ_DONE);
         break;
     case FLC_BW_FROZEN_INFO:
-        reply_status(c->fd, h, 0, FLC_BW_READ_DONE);
+        reply_status(c->fd, h, bd_frozen_info(c->proc, &h->arg0), FLC_BW_READ_DONE);
         break;
     case FLC_BW_THREAD_EXIT:
         reply_status(c->fd, h, 0, FLC_BW_READ_DONE);

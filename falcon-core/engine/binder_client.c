@@ -384,7 +384,7 @@ static long unpack_reads(bproc_t *bp, bthr_t *t, const flc_bw_hdr_t *h, uint8_t 
     return (long)n;
 }
 
-static long simple_cmd(bproc_t *bp, uint16_t type, void *arg, uint64_t a0) {
+static long simple_cmd2(bproc_t *bp, uint16_t type, uint64_t a0, uint64_t a1) {
     bthr_t *t = thread_conn(bp);
     if (!t) return -ENOMEM;
     flc_bw_hdr_t h;
@@ -392,6 +392,7 @@ static long simple_cmd(bproc_t *bp, uint16_t type, void *arg, uint64_t a0) {
     h.proc_id = bp->proc_id;
     h.tid = (uint32_t)t->tid;
     h.arg0 = a0;
+    h.arg1 = a1;
     long r = send_frame(t->sock, &h, 0, 0);
     if (r < 0) return r;
     int fds[FLC_BW_MAX_FDS];
@@ -399,8 +400,12 @@ static long simple_cmd(bproc_t *bp, uint16_t type, void *arg, uint64_t a0) {
     r = recv_frame(t->sock, &h, fds, &nf);
     for (uint32_t i = 0; i < nf; i++) flc_sys1(__NR_close, fds[i]);
     if (r < 0) return r;
-    (void)arg;
     return h.status;
+}
+
+static long simple_cmd(bproc_t *bp, uint16_t type, void *arg, uint64_t a0) {
+    (void)arg;
+    return simple_cmd2(bp, type, a0, 0);
 }
 
 long flc_binder_ioctl(long fd, unsigned long cmd, void *arg) {
@@ -426,8 +431,13 @@ long flc_binder_ioctl(long fd, unsigned long cmd, void *arg) {
         return simple_cmd(bp, FLC_BW_THREAD_EXIT, arg, 0);
     case BINDER_ENABLE_ONEWAY_SPAM_DETECTION:
         return 0;
-    case BINDER_FREEZE:
-        return simple_cmd(bp, FLC_BW_FREEZE, arg, 0);
+    case BINDER_FREEZE: {
+        if (!arg) return -EFAULT;
+        struct binder_freeze_info fi;
+        memcpy(&fi, arg, sizeof fi);
+        uint64_t a0 = (uint64_t)fi.pid | ((uint64_t)fi.enable << 32);
+        return simple_cmd2(bp, FLC_BW_FREEZE, a0, (uint64_t)fi.timeout_ms);
+    }
     case BINDER_GET_FROZEN_INFO:
         return simple_cmd(bp, FLC_BW_FROZEN_INFO, arg, 0);
 #ifdef BINDER_GET_EXTENDED_ERROR

@@ -301,6 +301,40 @@ static void test_ashmem(void) {
     check("ashmem_scm_rights_cross_proc", scm_ok, NULL);
     if (m != MAP_FAILED) munmap(m, sz);
     close(fd);
+
+    /* 负例：任意普通文件 fd 不得被当成 ashmem 执行 SET_SIZE/GET_SIZE */
+    const char *reg_path = "/data/local/tmp/m60_non_ashmem.tmp";
+    int rfd = open(reg_path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int rej_ok = 0;
+    if (rfd >= 0) {
+        errno = 0;
+        int sr1 = ioctl(rfd, FLC_ASHMEM_SET_SIZE, (void *)sz);
+        int e1 = errno;
+        errno = 0;
+        long sr2 = ioctl(rfd, FLC_ASHMEM_GET_SIZE, 0);
+        int e2 = errno;
+        struct stat rst;
+        int fst_ok = (fstat(rfd, &rst) == 0 && rst.st_size == 0);
+        rej_ok = (sr1 == -1 && e1 == ENOTTY && sr2 == -1 && e2 == ENOTTY && fst_ok);
+        close(rfd);
+        unlink(reg_path);
+    }
+    check("ashmem_reject_regular_file", rej_ok, NULL);
+
+    /* 负例：去掉 PROT_WRITE 后，内核写封锁必须拒绝后续 PROT_WRITE mmap */
+    int sfd = open("/dev/ashmem", O_RDWR | O_CLOEXEC);
+    int seal_ok = 0;
+    if (sfd >= 0) {
+        int a1 = ioctl(sfd, FLC_ASHMEM_SET_SIZE, (void *)sz);
+        int a2 = ioctl(sfd, FLC_ASHMEM_SET_PROT_MASK, (void *)(unsigned long)PROT_READ);
+        void *wm = mmap(0, sz, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+        void *rm = mmap(0, sz, PROT_READ, MAP_SHARED, sfd, 0);
+        seal_ok = (a1 == 0 && a2 == 0 && wm == MAP_FAILED && rm != MAP_FAILED);
+        if (wm != MAP_FAILED) munmap(wm, sz);
+        if (rm != MAP_FAILED) munmap(rm, sz);
+        close(sfd);
+    }
+    check("ashmem_prot_enforced_mmap", seal_ok, NULL);
 }
 
 static void *tid_proc_worker(void *arg) {

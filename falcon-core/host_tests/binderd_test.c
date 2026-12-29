@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <linux/android/binder.h>
 #include "falcon/flc_binder_wire.h"
+#include "falcon/flc_vpid.h"
 
 static int g_fail = 0, g_cases = 0;
 #define CHECK(cond, name) do { g_cases++; if (!(cond)) { g_fail++; printf("FAIL %s (line %d)\n", name, __LINE__); } else printf("ok   %s\n", name); } while (0)
@@ -653,6 +654,193 @@ static void test_multidomain_and_scale(client_t *def_sm) {
     }
 }
 
+static int32_t send_freeze(client_t *c, uint32_t pid, uint32_t enable) {
+    flc_bw_hdr_t h;
+    hdr_init(&h, FLC_BW_FREEZE);
+    h.proc_id = c->proc_id;
+    h.tid = (uint32_t)c->tid;
+    h.arg0 = (uint64_t)pid | ((uint64_t)enable << 32);
+    h.arg1 = 0;
+    if (send_frame(c->thr, &h, 0, 0) < 0) return -EIO;
+    int fds[FLC_BW_MAX_FDS]; uint32_t nf = 0;
+    if (recv_frame(c->thr, &h, fds, &nf, 3000) < 0) return -EIO;
+    for (uint32_t i = 0; i < nf; i++) close(fds[i]);
+    return h.status;
+}
+
+static uint32_t send_sync_expect_reply_or_frozen(client_t *c, uint32_t code, int32_t val) {
+    uint8_t bc[128], buf[64], *br = 0;
+    int rf[FLC_BW_MAX_FDS]; uint32_t rn = 0;
+    struct binder_transaction_data tr;
+    memset(&tr, 0, sizeof tr);
+    tr.target.handle = 0;
+    tr.code = code;
+    tr.data_size = 4;
+    memcpy(buf, &val, 4);
+    uint32_t p = put_cmd(bc, 0, BC_TRANSACTION, &tr, sizeof tr);
+    br_item_t it[16];
+    long n = write_read(c, bc, p, buf, 4, 4096, 0, 0, &br, rf, &rn); /* FLC_ALLOW:测试读缓冲容量 */
+    for (int tries = 0; tries < 3; tries++) {
+        int k = n > 0 ? parse_br(br, n, it, 16) : 0;
+        if (find_txn(it, k, BR_FROZEN_REPLY) >= 0) return BR_FROZEN_REPLY;
+        int ri = find_txn(it, k, BR_REPLY);
+        if (ri >= 0) {
+            uint64_t bp = it[ri].tr.data.ptr.buffer;
+            p = put_cmd(bc, 0, BC_FREE_BUFFER, &bp, 8);
+            write_read(c, bc, p, 0, 0, 0, 0, 0, &br, rf, &rn);
+            return BR_REPLY;
+        }
+        n = read_only(c, &br, rf, &rn);
+    }
+    return 0;
+}
+
+static void serve_one_txn_if_ready(client_t *srv) {
+    br_item_t it[16]; int k = 0; uint8_t *rb = 0;
+    if (read_items(srv, it, &k, &rb) <= 0) return;
+    int ti = find_txn(it, k, BR_TRANSACTION_SEC_CTX);
+    if (ti < 0) ti = find_txn(it, k, BR_TRANSACTION);
+    if (ti >= 0) {
+        uint64_t sbp = it[ti].tr.data.ptr.buffer;
+        int32_t rep = peek32(srv, sbp) + 1;
+        send_txn(srv, BC_REPLY, 0, 0, &rep, 4, 0, &sbp);
+    }
+}
+
+static void test_freeze_auth_and_domain(const char *base_dir, client_t *shell_cli) {
+    /* a. 默认无 --vpid-fd 时 vuid=2000（shell），调用 FLC_BW_FREEZE 必须返回 -EPERM */
+    CHECK(send_freeze(shell_cli, (uint32_t)getpid(), 1) == -EPERM,
+          "freeze: shell vuid=2000 denied (-EPERM)");
+
+    /* b. 独立启动带 vpid 表的 binderd，验证特权授权与同 vpid 跨域隔离 */
+    char run2[256], sock2[300], arg_run[300], arg_vfd[64];
+    snprintf(run2, sizeof run2, "%s/run_frz", base_dir);
+    mkdir(run2, 0700);
+    snprintf(sock2, sizeof sock2, "%s/" FLC_POLY_SOCK_BINDERD, run2);
+    size_t ps = (size_t)sysconf(_SC_PAGESIZE);
+    size_t tsz = (sizeof(flc_vpid_table_t) + ps - 1u) & ~(ps - 1u);
+    int vfd = memfd("vpid_frz", tsz);
+    CHECK(vfd >= 0, "freeze: vpid memfd created");
+    if (vfd < 0) return;
+    flc_vpid_table_t *vt = mmap(0, tsz, PROT_READ | PROT_WRITE, MAP_SHARED, vfd, 0);
+    CHECK(vt != MAP_FAILED, "freeze: vpid table mapped");
+    if (vt == MAP_FAILED) { close(vfd); return; }
+    memset(vt, 0, tsz);
+    vt->magic = FLC_VPID_MAGIC;
+    vt->version = FLC_PROTO_VERSION;
+    vt->e[0].vpid = 100;
+    vt->e[0].host_pid = (int32_t)getpid();
+    vt->e[0].vuid = 1000u; /* AID_SYSTEM */
+    atomic_store(&vt->e[0].state, FLC_VP_LIVE);
+
+    int ready_p[2], done_p[2];
+    if (pipe(ready_p) != 0 || pipe(done_p) != 0) {
+        munmap(vt, tsz); close(vfd); return;
+    }
+
+    const char *saved_sock = g_sock;
+    g_sock = sock2;
+    snprintf(arg_run, sizeof arg_run, "--run=%s", run2);
+    snprintf(arg_vfd, sizeof arg_vfd, "--vpid-fd=%d", vfd);
+    fcntl(vfd, F_SETFD, 0);
+    pid_t bd2 = fork();
+    if (bd2 == 0) {
+        execl(FLC_BINDERD_HOST_PATH, "binderd_host", arg_run, arg_vfd, (char *)0);
+        _exit(127);
+    }
+    for (int i = 0; i < 100 && access(sock2, F_OK) != 0; i++) usleep(20000);
+
+    pid_t child = fork();
+    if (child == 0) {
+        close(ready_p[0]);
+        close(done_p[1]);
+        char go = 0;
+        if (read(done_p[0], &go, 1) != 1 || go != 'G') _exit(10);
+        client_t c_def, c_hw;
+        if (client_open_dom(&c_def, 1201, FLC_BINDER_DOM_DEFAULT) != 0 ||
+            client_open_dom(&c_hw, 1202, FLC_BINDER_DOM_HW) != 0) _exit(11);
+        uint8_t bc[64], *br; int rf[FLC_BW_MAX_FDS]; uint32_t rn = 0;
+        flc_bw_hdr_t h;
+        int fds[FLC_BW_MAX_FDS]; uint32_t nf = 0;
+        client_t *cs[2] = { &c_def, &c_hw };
+        for (int i = 0; i < 2; i++) {
+            hdr_init(&h, FLC_BW_SET_CTX_MGR);
+            h.proc_id = cs[i]->proc_id;
+            send_frame(cs[i]->thr, &h, 0, 0);
+            if (recv_frame(cs[i]->thr, &h, fds, &nf, 2000) < 0 || h.status != 0) _exit(12 + i);
+            for (uint32_t j = 0; j < nf; j++) close(fds[j]);
+            uint32_t p = put_cmd(bc, 0, BC_ENTER_LOOPER, 0, 0);
+            write_read(cs[i], bc, p, 0, 0, 0, 0, 0, &br, rf, &rn);
+        }
+        /* 非特权子进程（vuid=10001）尝试冻结他人和自身都必须被拒 */
+        int32_t r_other = send_freeze(&c_def, 100, 1);
+        int32_t r_self = send_freeze(&c_def, 200, 1);
+        char res = (r_other == -EPERM && r_self == -EPERM) ? 'O' : 'E';
+        (void)!write(ready_p[1], &res, 1);
+        close(ready_p[1]);
+
+        /* 等待父进程验证 DOM_HW 未被冻结（1 次）与解冻后 DOM_DEFAULT 恢复（1 次） */
+        serve_one_txn_if_ready(&c_hw);
+        serve_one_txn_if_ready(&c_def);
+        char fin = 0;
+        (void)!read(done_p[0], &fin, 1);
+        close(done_p[0]);
+        for (int i = 0; i < 2; i++) {
+            munmap(cs[i]->map, FLC_BW_MAP_SIZE);
+            munmap(cs[i]->arena, FLC_BW_ARENA_SIZE);
+            close(cs[i]->thr);
+            close(cs[i]->ctl);
+        }
+        _exit(0);
+    }
+
+    close(ready_p[1]);
+    close(done_p[0]);
+    vt->e[1].vpid = 200;
+    vt->e[1].host_pid = (int32_t)child;
+    vt->e[1].vuid = 10001u; /* 普通应用 UID */
+    atomic_store(&vt->e[1].state, FLC_VP_LIVE);
+    char go = 'G';
+    (void)!write(done_p[1], &go, 1);
+
+    char child_res = 0;
+    int got_ready = (read(ready_p[0], &child_res, 1) == 1);
+    close(ready_p[0]);
+    CHECK(got_ready && child_res == 'O', "freeze: unprivileged vuid=10001 denied (-EPERM)");
+
+    client_t sys_def, sys_hw;
+    CHECK(client_open_dom(&sys_def, 1101, FLC_BINDER_DOM_DEFAULT) == 0 &&
+          client_open_dom(&sys_hw, 1102, FLC_BINDER_DOM_HW) == 0,
+          "freeze: privileged system vuid=1000 OPEN+ATTACH");
+
+    /* 特权调用者在 DEFAULT 域冻结 vpid=200 */
+    CHECK(send_freeze(&sys_def, 200, 1) == 0, "freeze: vuid=1000 freezes vpid=200 in DEFAULT domain");
+    /* DEFAULT 域同步事务返回 BR_FROZEN_REPLY */
+    CHECK(send_sync_expect_reply_or_frozen(&sys_def, 91, 123) == BR_FROZEN_REPLY,
+          "freeze: DEFAULT domain txn returns BR_FROZEN_REPLY");
+    /* 同 vpid=200 在 HW 域不得被误伤，仍正常返回 BR_REPLY */
+    CHECK(send_sync_expect_reply_or_frozen(&sys_hw, 92, 456) == BR_REPLY,
+          "freeze: same vpid in HW domain unaffected (BR_REPLY)");
+    /* 解冻 DEFAULT 域后恢复正常同步回复 */
+    CHECK(send_freeze(&sys_def, 200, 0) == 0, "freeze: vuid=1000 unfreezes vpid=200 in DEFAULT domain");
+    CHECK(send_sync_expect_reply_or_frozen(&sys_def, 93, 789) == BR_REPLY,
+          "freeze: DEFAULT domain txn resumes BR_REPLY after unfreeze");
+
+    char fin = 'D';
+    (void)!write(done_p[1], &fin, 1);
+    close(done_p[1]);
+    waitpid(child, 0, 0);
+    munmap(sys_def.map, FLC_BW_MAP_SIZE); munmap(sys_def.arena, FLC_BW_ARENA_SIZE);
+    close(sys_def.thr); close(sys_def.ctl);
+    munmap(sys_hw.map, FLC_BW_MAP_SIZE); munmap(sys_hw.arena, FLC_BW_ARENA_SIZE);
+    close(sys_hw.thr); close(sys_hw.ctl);
+    kill(bd2, SIGTERM);
+    waitpid(bd2, 0, 0);
+    munmap(vt, tsz);
+    close(vfd);
+    g_sock = saved_sock;
+}
+
 int main(void) {
     char dir[] = "/tmp/flc-binderd-test-XXXXXX";
     char alt_dir[256];
@@ -831,6 +1019,7 @@ int main(void) {
     mkdir(diag, 0700);
     test_refs_fds_bounds(&svc);
     test_multidomain_and_scale(&svc);
+    test_freeze_auth_and_domain(base_dir, &cli);
 
     /* 死亡通知：客户端注册 handle 0 的死亡通知，然后服务端进程断开 */
     struct binder_handle_cookie hc = { 0, 0x1234 };

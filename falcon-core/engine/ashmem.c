@@ -13,6 +13,11 @@
 #define FLC_ASHMEM_SLOTS         256u
 #define FLC_ASHMEM_PROT_ALL      ((unsigned long)(PROT_READ | PROT_WRITE | PROT_EXEC))
 #define FLC_ASHMEM_AT_EMPTY_PATH 0x1000 /* FLC_ALLOW:Linux AT_EMPTY_PATH 标志值，与页大小无关 */
+#define FLC_ASHMEM_MFD_CLOEXEC   0x0001u
+#define FLC_ASHMEM_MFD_ALLOW_SEALING 0x0002u
+#define FLC_ASHMEM_F_ADD_SEALS   1033
+#define FLC_ASHMEM_F_SEAL_WRITE  0x0008
+#define FLC_ASHMEM_F_SEAL_FUTURE_WRITE 0x0010
 
 struct flc_ashmem_pin {
     uint32_t offset;
@@ -58,9 +63,47 @@ static void ashmem_unlock(void) {
     atomic_store(&g_ashmem_lock, 0);
 }
 
+static flc_ashmem_entry_t *ashmem_find_locked(uint64_t dev, uint64_t ino) {
+    for (size_t i = 0; i < FLC_ASHMEM_SLOTS; i++) {
+        flc_ashmem_entry_t *e = &g_ashmem[i];
+        if (e->used && e->dev == dev && e->ino == ino) {
+            e->seq = ++g_ashmem_seq;
+            return e;
+        }
+    }
+    return 0;
+}
+
+/* 校验 fd 是否确由本引擎 ashmem 路径创建，防止任意普通文件被误操作 */
+static int ashmem_is_backing_fd(long fd, const struct stat *st) {
+    flc_pathbuf_t *pb = flc_buf_get();
+    flc_sb_t sb;
+    flc_sb_init(&sb, pb->a, FLC_PATH_MAX);
+    flc_sb_str(&sb, "/proc/self/fd/");
+    flc_sb_i64(&sb, fd);
+    int ok = 0;
+    if (!sb.overflow) {
+        long n = flc_sys4(__NR_readlinkat, -100, pb->a, pb->b, FLC_PATH_MAX - 1);
+        if (n > 0) {
+            pb->b[n] = '\0';
+            if (strncmp(pb->b, "/memfd:flc-ashmem", 17) == 0) {
+                ok = 1;
+            } else if (st->st_nlink == 0 && g_flc.run_dir[0] != '\0') {
+                flc_sb_t rsb;
+                flc_sb_init(&rsb, pb->c, FLC_PATH_MAX);
+                flc_sb_str(&rsb, g_flc.run_dir);
+                flc_sb_str(&rsb, "/tmp/");
+                if (!rsb.overflow && strncmp(pb->b, pb->c, rsb.len) == 0) ok = 1;
+            }
+        }
+    }
+    flc_buf_put(pb);
+    return ok;
+}
+
 static flc_ashmem_entry_t *ashmem_find_or_alloc_locked(uint64_t dev, uint64_t ino, size_t cur_size) {
     flc_ashmem_entry_t *empty = 0;
-    flc_ashmem_entry_t *oldest = &g_ashmem[0];
+    flc_ashmem_entry_t *oldest_unrestricted = 0;
     for (size_t i = 0; i < FLC_ASHMEM_SLOTS; i++) {
         flc_ashmem_entry_t *e = &g_ashmem[i];
         if (e->used && e->dev == dev && e->ino == ino) {
@@ -69,9 +112,13 @@ static flc_ashmem_entry_t *ashmem_find_or_alloc_locked(uint64_t dev, uint64_t in
             return e;
         }
         if (!e->used && !empty) empty = e;
-        if (e->used && e->seq < oldest->seq) oldest = e;
+        if (e->used && e->prot_mask == FLC_ASHMEM_PROT_ALL) {
+            if (!oldest_unrestricted || e->seq < oldest_unrestricted->seq) oldest_unrestricted = e;
+        }
     }
-    flc_ashmem_entry_t *slot = empty ? empty : oldest;
+    /* 槽满时只淘汰未收紧权限的旧条目，避免淘汰把已收紧区域重置为全开 */
+    flc_ashmem_entry_t *slot = empty ? empty : oldest_unrestricted;
+    if (!slot) return 0;
     memset(slot, 0, sizeof *slot);
     slot->used = 1;
     slot->dev = dev;
@@ -89,14 +136,20 @@ void flc_ashmem_after_fork(void) {
 }
 
 long flc_ashmem_open(long flags) {
-    long fd = flc_shm_engine("flc-ashmem", flags & O_CLOEXEC);
+    unsigned int mflags = FLC_ASHMEM_MFD_ALLOW_SEALING | ((flags & O_CLOEXEC) ? FLC_ASHMEM_MFD_CLOEXEC : 0u);
+    long fd = flc_sys2(__NR_memfd_create, "flc-ashmem", mflags);
+    if (fd < 0) fd = flc_shm_engine("flc-ashmem", flags & O_CLOEXEC);
     if (fd < 0) return fd;
     struct stat st;
     if (flc_sys4(__NR_newfstatat, fd, "", &st, FLC_ASHMEM_AT_EMPTY_PATH) == 0) {
         ashmem_lock();
-        (void)ashmem_find_or_alloc_locked((uint64_t)st.st_dev, (uint64_t)st.st_ino,
-                                          st.st_size > 0 ? (size_t)st.st_size : 0u);
+        flc_ashmem_entry_t *e = ashmem_find_or_alloc_locked((uint64_t)st.st_dev, (uint64_t)st.st_ino,
+                                                            st.st_size > 0 ? (size_t)st.st_size : 0u);
         ashmem_unlock();
+        if (!e) {
+            flc_sys1(__NR_close, fd);
+            return -ENOMEM;
+        }
     }
     return fd;
 }
@@ -113,6 +166,12 @@ long flc_ashmem_ioctl(long fd, unsigned long cmd, void *arg) {
     uint64_t ino = (uint64_t)st.st_ino;
     size_t st_size = st.st_size > 0 ? (size_t)st.st_size : 0u;
 
+    /* 未登记的 fd 必须是本引擎创建的 ashmem 后备文件，拒绝任意普通文件 */
+    ashmem_lock();
+    int known = (ashmem_find_locked(dev, ino) != 0);
+    ashmem_unlock();
+    if (!known && !ashmem_is_backing_fd(fd, &st)) return -ENOTTY;
+
     switch (cmd) {
     case FLC_ASHMEM_SET_NAME: {
         const char *src = (const char *)arg;
@@ -126,6 +185,7 @@ long flc_ashmem_ioctl(long fd, unsigned long cmd, void *arg) {
         tmp[i] = '\0';
         ashmem_lock();
         flc_ashmem_entry_t *e = ashmem_find_or_alloc_locked(dev, ino, st_size);
+        if (!e) { ashmem_unlock(); return -ENOMEM; }
         memcpy(e->name, tmp, FLC_ASHMEM_NAME_LEN);
         ashmem_unlock();
         return 0;
@@ -135,6 +195,7 @@ long flc_ashmem_ioctl(long fd, unsigned long cmd, void *arg) {
         if (!dst) return -EFAULT;
         ashmem_lock();
         flc_ashmem_entry_t *e = ashmem_find_or_alloc_locked(dev, ino, st_size);
+        if (!e) { ashmem_unlock(); return -ENOMEM; }
         memcpy(dst, e->name, FLC_ASHMEM_NAME_LEN);
         dst[FLC_ASHMEM_NAME_LEN - 1u] = '\0';
         ashmem_unlock();
@@ -145,6 +206,7 @@ long flc_ashmem_ioctl(long fd, unsigned long cmd, void *arg) {
         if (req == 0u) return -EINVAL;
         ashmem_lock();
         flc_ashmem_entry_t *e = ashmem_find_or_alloc_locked(dev, ino, st_size);
+        if (!e) { ashmem_unlock(); return -ENOMEM; }
         if (e->size > 0u || st_size > 0u) {
             ashmem_unlock();
             return -EINVAL;
@@ -161,6 +223,7 @@ long flc_ashmem_ioctl(long fd, unsigned long cmd, void *arg) {
     case FLC_ASHMEM_GET_SIZE: {
         ashmem_lock();
         flc_ashmem_entry_t *e = ashmem_find_or_alloc_locked(dev, ino, st_size);
+        if (!e) { ashmem_unlock(); return -ENOMEM; }
         size_t sz = st_size > 0u ? st_size : e->size;
         ashmem_unlock();
         return (long)sz;
@@ -170,6 +233,7 @@ long flc_ashmem_ioctl(long fd, unsigned long cmd, void *arg) {
         if ((prot & ~FLC_ASHMEM_PROT_ALL) != 0ul) return -EINVAL;
         ashmem_lock();
         flc_ashmem_entry_t *e = ashmem_find_or_alloc_locked(dev, ino, st_size);
+        if (!e) { ashmem_unlock(); return -ENOMEM; }
         /* 与内核 ashmem 语义一致：只允许收紧映射权限，禁止提权 */
         if ((prot & ~e->prot_mask) != 0ul) {
             ashmem_unlock();
@@ -177,11 +241,19 @@ long flc_ashmem_ioctl(long fd, unsigned long cmd, void *arg) {
         }
         e->prot_mask = prot;
         ashmem_unlock();
+        /* 去掉写权限时叠加内核 memfd 写封锁：优先 F_SEAL_FUTURE_WRITE（放行只读映射、拒 PROT_WRITE 与 mprotect 提权） */
+        if ((prot & (unsigned long)PROT_WRITE) == 0ul) {
+            long sr2 = flc_sys3(__NR_fcntl, fd, FLC_ASHMEM_F_ADD_SEALS, FLC_ASHMEM_F_SEAL_FUTURE_WRITE);
+            if (sr2 == -EINVAL) {
+                (void)flc_sys3(__NR_fcntl, fd, FLC_ASHMEM_F_ADD_SEALS, FLC_ASHMEM_F_SEAL_WRITE);
+            }
+        }
         return 0;
     }
     case FLC_ASHMEM_GET_PROT_MASK: {
         ashmem_lock();
         flc_ashmem_entry_t *e = ashmem_find_or_alloc_locked(dev, ino, st_size);
+        if (!e) { ashmem_unlock(); return -ENOMEM; }
         unsigned long prot = e->prot_mask;
         ashmem_unlock();
         return (long)prot;
@@ -192,6 +264,7 @@ long flc_ashmem_ioctl(long fd, unsigned long cmd, void *arg) {
         if (!pin) return -EFAULT;
         ashmem_lock();
         flc_ashmem_entry_t *e = ashmem_find_or_alloc_locked(dev, ino, st_size);
+        if (!e) { ashmem_unlock(); return -ENOMEM; }
         size_t sz = st_size > 0u ? st_size : e->size;
         if (pin->offset != 0u || pin->len != 0u) {
             if (sz == 0u || (size_t)pin->offset > sz || (size_t)pin->len > sz - (size_t)pin->offset) {

@@ -469,13 +469,61 @@ def prepare_runtime_dirs(root: Path) -> None:
                         pass
 
 
+MARKER_NAME = ".flc_unpack_full.marker"
+MARKER_CONTENT = "created_by=unpack_gsi_full\n"
+
+
+def validate_and_prepare_out_dir(raw_out: Path, src: Path, force: bool, repo_root: Path) -> Path:
+    """安全校验并准备输出目录：拒绝危险路径，非空目录须有标记或显式 --force。"""
+    if raw_out.is_symlink():
+        raise ValueError(f"拒绝使用符号链接作为输出目录: {raw_out}")
+    out_dir = raw_out.resolve()
+    repo_res = repo_root.resolve()
+    cwd_res = Path.cwd().resolve()
+    src_res = src.resolve()
+    home_res = Path.home().resolve()
+    bad_exact = {
+        Path("/"),
+        home_res,
+        Path("/tmp").resolve(),
+        Path("/var").resolve(),
+        Path("/private/tmp"),
+        Path("/private/var"),
+    }
+    if out_dir == Path("/") or len(out_dir.parts) <= 2:
+        raise ValueError(f"拒绝使用根目录或过浅路径作为输出目录: {out_dir}")
+    if out_dir in bad_exact:
+        raise ValueError(f"拒绝使用系统或主目录作为输出目录: {out_dir}")
+    if out_dir == repo_res or repo_res.is_relative_to(out_dir):
+        raise ValueError(f"拒绝使用仓库根目录或其祖先目录作为输出目录: {out_dir}")
+    if cwd_res.is_relative_to(out_dir):
+        raise ValueError(f"拒绝使用当前工作目录或其祖先目录作为输出目录: {out_dir}")
+    if src_res.is_relative_to(out_dir):
+        raise ValueError(f"拒绝使用包含输入文件的目录作为输出目录: {out_dir}")
+    if out_dir.exists() and not out_dir.is_dir():
+        raise ValueError(f"输出路径已存在且不是目录: {out_dir}")
+
+    if out_dir.exists():
+        has_entries = any(out_dir.iterdir())
+        marker = out_dir / MARKER_NAME
+        if has_entries:
+            if not marker.is_file() and not force:
+                raise ValueError(
+                    f"输出目录非空且缺少本工具标记 {MARKER_NAME}，已拒绝删除: {out_dir}（如需清空请显式传 --force）"
+                )
+            shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / MARKER_NAME).write_text(MARKER_CONTENT, encoding="utf-8")
+    return out_dir
+
+
 def pack_tar_gz(root: Path, out_tar: Path) -> int:
-    """以 COPYFILE_DISABLE=1 打包 rootfs，排除 ._* 并校验包内 AppleDouble 数量为 0。"""
+    """以 COPYFILE_DISABLE=1 打包 rootfs，排除 ._* 与标记文件并校验包内 AppleDouble 数量为 0。"""
     out_tar.parent.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env["COPYFILE_DISABLE"] = "1"
     proc = subprocess.run(
-        ["tar", "--exclude=._*", "--exclude=.DS_Store", "-czf", str(out_tar), "-C", str(root), "."],
+        ["tar", "--exclude=._*", "--exclude=.DS_Store", f"--exclude={MARKER_NAME}", "-czf", str(out_tar), "-C", str(root), "."],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -510,6 +558,8 @@ def write_inventory(
     total_bytes = 0
     for dp, _, fns in os.walk(root):
         for fn in fns:
+            if fn == MARKER_NAME:
+                continue
             fp = Path(dp) / fn
             if not fp.is_symlink():
                 try:
@@ -544,18 +594,22 @@ def main() -> int:
     parser.add_argument("--include-virt", action="store_true", help="是否包含 com.android.virt（默认跳过）")
     parser.add_argument("--sdk", type=int, default=None, help="覆盖目标 SDK 版本（默认读取 build.prop）")
     parser.add_argument("--inventory", default="", help="可选：输出清点报告路径")
+    parser.add_argument("--force", action="store_true", help="显式允许清空无标记的非空安全输出目录")
     args = parser.parse_args()
 
     src = Path(args.input).resolve()
-    out_dir = Path(args.out_dir).resolve()
     if not src.exists():
         print(f"错误：输入文件不存在: {src}", file=sys.stderr)
         return 2
 
+    repo_root = Path(__file__).resolve().parent.parent
+    try:
+        out_dir = validate_and_prepare_out_dir(Path(args.out_dir), src, args.force, repo_root)
+    except ValueError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+
     debugfs = find_debugfs(args.debugfs or None)
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="flc_unpack_full_") as td:
         work_dir = Path(td)

@@ -524,7 +524,7 @@ long flc_path_syscall(long nr, const uint64_t a[6]) {
             }
         }
         flc_buf_put(pb);
-        return flc_sys2(__NR_fchmod, fd, mode);
+        return flc_sys2(__NR_fchmod, fd, mode & ~(uint32_t)(S_ISUID | S_ISGID));
     }
 
     case FLC_NR_newfstatat: {
