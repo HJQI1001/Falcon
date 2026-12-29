@@ -135,6 +135,7 @@ val flcGuestPrograms = listOf(
     "flc_t_syscall", "flc_t_vpid", "flc_soak", "flc_t_exec_static", "flc_codecd", "flc_codectest",
     "flc_audiotest", "flc_sensortest", "flc_inputtest", "flc_overlay_test", "flc_ksu_test",
     "flc_resetprop", "flc_vmount", "flc_zygisk_harness", "libflc_zygisk_sample.so", "flc_meta_test", "flc_sink_test", "flc_freeze_test", "flc_fusion_test", "flc_ime_test", "flc_bridge_test", "flc_proc_test", "flc_net_test", "flc_m60_test",
+    "flc_allocatord", "flc_m61a_test", "libmapper_falcon.so", "libvulkan_falcon.so",
 )
 val syncGuestAssets = tasks.register("syncGuestAssets") {
     description = "Copy freshly built guest programs into src/main/assets"

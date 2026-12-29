@@ -15,8 +15,8 @@
 
 ## 补丁摘要
 
-- `patches/gfxstream.patch`：启用 Android NDK Vulkan-only Meson 构建、修复上游 `#if GFXSTREAM_ENABLE_HOST_GLES` 守卫、在 `host/gfxstream_backend.lds` 导出 `gfxstream_pc_*`、新增宿主 `VkImage -> AHardwareBuffer` 拷贝与同步栅栏导出挂钩。
-- `patches/rutabaga_gfx.patch`：将 AOSP 专有 `nativewindow` crate 置于 `android_nativewindow` feature 之后、支持 `@` 前缀抽象域套接字（调试对照用）、新增 `kumquat/server/src/lib.rs` 进程内动态库入口（`flc_kumquat_start` / `flc_kumquat_stop`）与 `eventfd` 优雅退出。
+- `patches/gfxstream.patch`：启用 Android NDK Vulkan-only Meson 构建、修复上游 `#if GFXSTREAM_ENABLE_HOST_GLES` 守卫、在 `host/gfxstream_backend.lds` 导出 `gfxstream_pc_*`、新增宿主 `VkImage -> AHardwareBuffer` 拷贝与同步栅栏导出挂钩，并在 Android `AndroidAHB` 路径经 `AHardwareBuffer_getNativeHandle` 提取底层 DMA-BUF fd 导出 `STREAM_HANDLE_TYPE_MEM_DMABUF`。
+- `patches/rutabaga_gfx.patch`：将 AOSP 专有 `nativewindow` crate 置于 `android_nativewindow` feature 之后、支持 `@` 前缀抽象域套接字（调试对照用）、在 Android 上清空 `export_blob` 的 `vk_info` 使 Guest Mesa 直接 `mmap()` DMA-BUF fd、新增 `kumquat/server/src/lib.rs` 进程内动态库入口（`flc_kumquat_start` / `flc_kumquat_stop`）与 `eventfd` 优雅退出。
 - `patches/mesa.patch`：无头 Android 构建（`-Dplatforms=`、内置 Rust `virtgpu_kumquat_ffi`、静态 MIT `libdrm`）、通过 `KUMQUAT_GPU_SOCKET_PATH` 环境变量选择 kumquat 传输与套接字路径、`DrmSync.cpp` 单调时钟 `poll()` 等待并重试 `EINTR`、导出 `gfxstream_vk_get_host_image_handle`。
 - `patches/gvisor.patch`（3 个文件、4 处最小改动）：在 `subprocess.go` 中禁用 `seccompNotifyIsSupported`（杜绝 `SECCOMP_FILTER_FLAG_NEW_LISTENER` / `USER_NOTIF`）；在 `mmap_min_addr.go` 中为 `/proc/sys/vm/mmap_min_addr` 的 `EACCES` 提供 `64 KiB` 回落；在 `stub_unsafe.go` 中改用运行时 arm64 `stubfilter.*.Build()` 替代上游 x86_64 预编译字节码，并跳过被 Android 14 seccomp 拦截的可选 `SYS_MSEAL`（保留 `mprotect` `RX`/`RO`）。
 - `gvisor_runner/main.go`：调用 Apache-2.0 `gvisor.dev/gvisor/pkg/sentry/platform/systrap` 的独立入口程序（`--mode=selftest`、`--sock=<path>`），可通过 Gradle 属性 `-Pflc.gvisor=false` 从 APK 完全剔除；不改变上游 Apache-2.0 授权。

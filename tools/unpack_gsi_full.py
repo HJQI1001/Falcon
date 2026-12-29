@@ -456,8 +456,39 @@ def prepare_runtime_dirs(root: Path) -> None:
         "sys",
         "mnt",
         "storage",
+        "vendor/etc/vintf",
+        "vendor/lib64/hw",
+        "vendor/lib64/egl",
     ):
         (root / rel).mkdir(parents=True, exist_ok=True)
+    # Phase 6 M6-1a: 写入虚拟 Gralloc5 / Composer3 的 VINTF 声明，供 libui / SurfaceFlinger 识别
+    manifest_xml = (
+        '<manifest version="8.0" type="device">\n'
+        '    <hal format="aidl">\n'
+        '        <name>android.hardware.graphics.allocator</name>\n'
+        '        <version>2</version>\n'
+        '        <fqname>IAllocator/default</fqname>\n'
+        '    </hal>\n'
+        '    <hal format="aidl">\n'
+        '        <name>android.hardware.graphics.composer3</name>\n'
+        '        <version>5</version>\n'
+        '        <fqname>IComposer/default</fqname>\n'
+        '    </hal>\n'
+        '    <hal format="native">\n'
+        '        <name>mapper</name>\n'
+        '        <version>5.0</version>\n'
+        '        <interface>\n'
+        '            <instance>falcon</instance>\n'
+        '        </interface>\n'
+        '    </hal>\n'
+        '</manifest>\n'
+    )
+    manifest_path = root / "vendor" / "etc" / "vintf" / "manifest.xml"
+    manifest_path.write_text(manifest_xml, encoding="utf-8")
+    try:
+        os.chmod(manifest_path, 0o644)
+    except OSError:
+        pass
     for rel_dir in ("apex/com.android.runtime/bin", "apex/com.android.art/bin"):
         bd = root / rel_dir
         if bd.is_dir():

@@ -115,6 +115,10 @@ static int client(void) {
     CHECK(!strcmp(value_of(def, "ro.dalvik.vm.enable_uffd_gc"), "false"), "uffd_gc disabled for CC GC");
     CHECK(!strcmp(value_of(def, "dalvik.vm.usejit"), "true"), "dalvik.vm.usejit=true");
     CHECK(!strcmp(value_of(def, "ro.dalvik.vm.native.bridge"), "0"), "native.bridge=0");
+    CHECK(!strcmp(value_of(def, "ro.hardware.gralloc"), "falcon"), "ro.hardware.gralloc=falcon");
+    CHECK(!strcmp(value_of(def, "ro.hardware.vulkan"), "falcon"), "ro.hardware.vulkan=falcon");
+    CHECK(!strcmp(value_of(def, "ro.hardware.egl"), "angle"), "ro.hardware.egl=angle");
+    CHECK(!strcmp(value_of(def, "persist.graphics.egl"), "angle"), "persist.graphics.egl=angle");
 
     /* 模拟 WaitForProperty：另一个进程在全局序号上 futex 等待 */
     const uint32_t *gs = (const uint32_t *)serial + 1;

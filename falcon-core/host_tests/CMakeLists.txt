@@ -112,3 +112,8 @@ target_include_directories(net_cred_test PRIVATE ${FLC_INC})
 add_executable(poly_test poly_test.c)
 target_include_directories(poly_test PRIVATE ${FLC_INC})
 add_test(NAME poly_test COMMAND poly_test)
+
+# M6-1a 虚拟 Gralloc5 / hwvulkan ABI、布局对齐、句柄校验与元数据编码单测（可移植 C17）
+add_executable(gralloc_test gralloc_test.c)
+target_include_directories(gralloc_test PRIVATE ${FLC_INC})
+add_test(NAME gralloc_test COMMAND gralloc_test)

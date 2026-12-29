@@ -590,14 +590,17 @@ index 28553c8..8e2acd4 100644
  
  lib_vulkan_server = static_library(
 diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
-index e273022..40d6ebe 100644
+index e273022..7729df4 100644
 --- a/host/vulkan/vk_decoder_global_state.cpp
 +++ b/host/vulkan/vk_decoder_global_state.cpp
-@@ -19,6 +19,7 @@
+@@ -19,6 +19,10 @@
  
  #ifdef __ANDROID__
  #include <android/hardware_buffer.h>
++#include <dlfcn.h>
++#include <fcntl.h>
 +#include <poll.h>
++#include <sys/stat.h>
  #endif
  
  #ifdef __APPLE__
@@ -674,7 +677,65 @@ index e273022..40d6ebe 100644
          destroyDeviceObjects(deviceObjects);
      }
  
-@@ -18792,6 +18843,456 @@ class VkDecoderGlobalState::Impl {
+@@ -17812,6 +17866,57 @@ class VkDecoderGlobalState::Impl {
+                     return std::nullopt;
+                 }
+ 
++                // 通过 AHardwareBuffer_getNativeHandle 提取底层 DMA-BUF fd，供 Guest 直接 mmap 共享
++                using FnGetAhbNh = const void* (*)(const AHardwareBuffer*);
++                static FnGetAhbNh sFnGetNh = []() -> FnGetAhbNh {
++                    auto fn = reinterpret_cast<FnGetAhbNh>(
++                        dlsym(RTLD_DEFAULT, "AHardwareBuffer_getNativeHandle"));
++                    if (!fn) {
++                        void* nw = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
++                        if (nw) {
++                            fn = reinterpret_cast<FnGetAhbNh>(
++                                dlsym(nw, "AHardwareBuffer_getNativeHandle"));
++                        }
++                    }
++                    return fn;
++                }();
++                if (sFnGetNh && exportHandle) {
++                    struct FlcAhbNativeHandle {
++                        int version;
++                        int numFds;
++                        int numInts;
++                    };
++                    const auto* nh = reinterpret_cast<const FlcAhbNativeHandle*>(sFnGetNh(exportHandle));
++                    if (nh && nh->numFds > 0) {
++                        const int* fds = reinterpret_cast<const int*>(
++                            reinterpret_cast<const uint8_t*>(nh) + sizeof(FlcAhbNativeHandle));
++                        const int maxFds = nh->numFds < 16 ? nh->numFds : 16;
++                        const uint64_t wantSize = info ? info->size : 0ull;
++                        int bestFd = -1;
++                        int firstFd = -1;
++                        for (int i = 0; i < maxFds; ++i) {
++                            const int fd = fds[i];
++                            if (fd < 0) continue;
++                            if (firstFd < 0) firstFd = fd;
++                            struct stat st = {};
++                            if (fstat(fd, &st) == 0 && static_cast<uint64_t>(st.st_size) >= wantSize) {
++                                bestFd = fd;
++                                break;
++                            }
++                        }
++                        if (bestFd < 0) bestFd = firstFd;
++                        if (bestFd >= 0) {
++                            int dupFd = fcntl(bestFd, F_DUPFD_CLOEXEC, 0);
++                            if (dupFd >= 0) {
++                                AHardwareBuffer_release(exportHandle);
++                                ret.streamHandleType = STREAM_HANDLE_TYPE_MEM_DMABUF;
++                                ret.descriptor = ManagedDescriptor(dupFd);
++                                break;
++                            }
++                        }
++                    }
++                }
++                GFXSTREAM_WARNING("%s: falling back to ManagedAhb (DMA-BUF fd extraction unavailable)", __func__);
+                 ret.descriptor = ManagedAhb(exportHandle);
+                 break;
+             }
+@@ -18792,6 +18897,456 @@ class VkDecoderGlobalState::Impl {
  
      std::unordered_map<LinearImageCreateInfo, LinearImageProperties, LinearImageCreateInfo::Hash>
          mLinearImageProperties GUARDED_BY(mMutex);

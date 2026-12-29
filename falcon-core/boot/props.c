@@ -320,6 +320,11 @@ int boot_props_init(void) {
     set_prop("ro.dalvik.vm.native.bridge", "0");
     set_prop("ro.surface_flinger.max_frame_buffer_acquired_buffers", "3");
     set_prop("debug.sf.nobootanimation", "0");
+    /* Phase 6 M6-1a: 虚拟 Gralloc5 / hwvulkan / ANGLE 默认驱动属性 */
+    set_prop("ro.hardware.gralloc", "falcon");
+    set_prop("ro.hardware.vulkan", "falcon");
+    set_prop("ro.hardware.egl", "angle");
+    set_prop("persist.graphics.egl", "angle");
     /* 命令行基线必需的默认值（若 build.prop 未给出） */
     set_prop("ro.debuggable", "0");
     /* 强制禁用 Guest 内 adbd 与调试端口监听，仅经宿主私有管理通道交互 */

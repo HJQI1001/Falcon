@@ -86,6 +86,18 @@ index 3b4e706..4cd348e 100644
      }
  }
  
++diff --git a/kumquat/server/src/kumquat_gpu/mod.rs b/kumquat/server/src/kumquat_gpu/mod.rs
++index 3c609ab..388352b 100644
++--- a/kumquat/server/src/kumquat_gpu/mod.rs
+++++ b/kumquat/server/src/kumquat_gpu/mod.rs
++@@ -592,6 +592,7 @@ impl KumquatGpuConnection {
++                         .export_blob(resource_id)?;
++                     let handle = MagmaGpuHandle::try_from(handle)?;
++                     let mut vk_info: RutabagaVulkanInfo = Default::default();
+++                    #[cfg(not(target_os = "android"))]
++                     if let Ok(vulkan_info) = kumquat_gpu
++                         .rutabaga
++                         .lock()
 diff --git a/magma-gpu/lib/util/sys/linux/tube.rs b/magma-gpu/lib/util/sys/linux/tube.rs
 index 985c53f..b781f18 100644
 --- a/magma-gpu/lib/util/sys/linux/tube.rs
