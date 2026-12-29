@@ -1,0 +1,37 @@
+{
+  "schema": "falcon-rom-rule-v1",
+  "rule_id": "hyperos_2_a15_generic",
+  "oem_family": "hyperos",
+  "display_name": "Xiaomi HyperOS 2.0 (Android 15)",
+  "maintainer_github": "@community-template",
+  "match": {
+    "min_sdk": 35,
+    "max_sdk": 35,
+    "prop_contains": {
+      "ro.mi.os.version.name": "OS2.0"
+    }
+  },
+  "partitions": {
+    "required": [
+      "system",
+      "product",
+      "system_ext"
+    ],
+    "optional_oem_ext": [
+      "mi_ext"
+    ]
+  },
+  "setup_wizard_pkg": "com.android.provision",
+  "seal_phone_injection": true,
+  "stub_hal_services": [
+    "vendor.xiaomi.hardware.misys.IMiSys/default",
+    "vendor.xiaomi.hardware.mlipay.IMlipayService/default"
+  ],
+  "property_overrides": {
+    "persist.sys.miui_optimization": "true"
+  },
+  "verified_hosts": [],
+  "known_issues": [
+    "社区适配模板规则，尚未完成真机全量开机验证"
+  ]
+}

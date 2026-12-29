@@ -1,0 +1,21 @@
+name: Bug / 崩溃反馈
+description: 提交启动失败或崩溃报告（请先确认已脱敏，不含设备序列号或私钥）
+body:
+  - type: input
+    id: commit
+    attributes:
+      label: 构建提交哈希
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 宿主机型 / SoC / Android 版本 / 页大小 (4KB or 16KB)
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志或崩溃摘要
+    validations:
+      required: true

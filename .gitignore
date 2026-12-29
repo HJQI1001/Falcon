@@ -1,0 +1,14 @@
+.gradle/
+build/
+*/build/
+*/.cxx/
+.cxx/
+local.properties
+*.iml
+.idea/
+__pycache__/
+*.pyc
+.DS_Store
+._*
+falcon-app/src/main/assets/*
+!falcon-app/src/main/assets/libvulkan_gfxstream.so

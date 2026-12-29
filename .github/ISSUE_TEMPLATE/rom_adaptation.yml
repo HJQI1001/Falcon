@@ -1,0 +1,15 @@
+name: ROM 适配规则提交
+description: 提交新的开源 GSI 索引或 OEM 声明式适配规则（严禁附带版权固件直链）
+body:
+  - type: input
+    id: rom_name
+    attributes:
+      label: 目标系统与 SDK 版本
+    validations:
+      required: true
+  - type: textarea
+    id: rule_json
+    attributes:
+      label: falcon-rom-rule-v1 JSON 草案与启动诊断
+    validations:
+      required: true

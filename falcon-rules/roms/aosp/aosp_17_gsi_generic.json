@@ -1,0 +1,32 @@
+{
+  "schema": "falcon-rom-rule-v1",
+  "rule_id": "aosp_17_gsi_generic",
+  "oem_family": "aosp",
+  "display_name": "AOSP Android 17 GSI (CP2A, ARM64)",
+  "maintainer_github": "@falcon-maintainers",
+  "match": {
+    "min_sdk": 37,
+    "max_sdk": 37,
+    "prop_contains": {}
+  },
+  "partitions": {
+    "required": [
+      "system"
+    ],
+    "optional_oem_ext": []
+  },
+  "setup_wizard_pkg": "",
+  "seal_phone_injection": false,
+  "stub_hal_services": [],
+  "property_overrides": {
+    "ro.dalvik.vm.enable_uffd_gc": "false",
+    "dalvik.vm.usejit": "true",
+    "ro.dalvik.vm.native.bridge": "0"
+  },
+  "verified_hosts": [
+    "Snapdragon 778G (API 35, 4KB)"
+  ],
+  "known_issues": [
+    "完整桌面启动链处于 Phase 6 推进中（M6-0 已打通运行时/ART/三域Binder/ashmem）"
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Falcon ROM Adaptation Rule v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "rule_id",
+    "oem_family",
+    "display_name",
+    "match",
+    "partitions"
+  ],
+  "properties": {
+    "schema": {
+      "const": "falcon-rom-rule-v1"
+    },
+    "rule_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "oem_family": {
+      "type": "string"
+    },
+    "display_name": {
+      "type": "string"
+    },
+    "maintainer_github": {
+      "type": "string"
+    },
+    "match": {
+      "type": "object",
+      "required": [
+        "min_sdk",
+        "max_sdk"
+      ],
+      "properties": {
+        "min_sdk": {
+          "type": "integer",
+          "minimum": 29
+        },
+        "max_sdk": {
+          "type": "integer",
+          "maximum": 40
+        },
+        "prop_contains": {
+          "type": "object"
+        }
+      }
+    },
+    "partitions": {
+      "type": "object",
+      "required": [
+        "required"
+      ],
+      "properties": {
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "optional_oem_ext": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "setup_wizard_pkg": {
+      "type": "string"
+    },
+    "seal_phone_injection": {
+      "type": "boolean"
+    },
+    "stub_hal_services": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "property_overrides": {
+      "type": "object"
+    },
+    "verified_hosts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "known_issues": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

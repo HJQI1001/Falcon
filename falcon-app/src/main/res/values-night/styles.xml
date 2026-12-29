@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Falcon: Miuix 深色默认窗口主题，避免冷启动白屏闪烁 -->
+<resources>
+    <style name="Theme.Falcon" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0D0E10</item>
+        <item name="android:statusBarColor">#0D0E10</item>
+        <item name="android:navigationBarColor">#0D0E10</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
